@@ -43,10 +43,19 @@ func TestCallsBothWays(t *testing.T) {
 	if a.Peer().GetName() != "b" || a.Peer().GetApi() != API {
 		t.Errorf("a's peer = %v", a.Peer())
 	}
+	// Each side has at most half its peer's maxHandling calls out at once.
+	// Firing all 100 at once raced the cap: with two CPUs, 16 runs in 100
+	// got "64 requests are being handled already" (2026-12-05), and one
+	// failed the SDK publish. Half, not all 64, because a handler leaves the
+	// peer's count only after its reply is written, so a caller's next call
+	// can arrive before the call it replaces is counted out.
 	errs := make(chan error, 200)
+	slots := map[*Conn]chan struct{}{a: make(chan struct{}, maxHandling/2), b: make(chan struct{}, maxHandling/2)}
 	for i := 0; i < 100; i++ {
 		for _, c := range []*Conn{a, b} {
 			go func() {
+				slots[c] <- struct{}{}
+				defer func() { <-slots[c] }()
 				ctx, cancel := context.WithTimeout(context.Background(), wait)
 				defer cancel()
 				resp, err := c.Call(ctx, &pluginv1.Request{Call: &pluginv1.Request_InvokeCommand{InvokeCommand: &pluginv1.InvokeCommand{Verb: "v"}}})
